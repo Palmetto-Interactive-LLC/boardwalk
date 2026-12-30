@@ -1,0 +1,59 @@
+# Native Membl workflow (v1). Keep job id `ci` so the required context stays `CI / ci`.
+version: 1
+name: CI
+
+on:
+  pull_request: {}
+  push:
+    branches: [main]
+
+permissions: {}
+
+concurrency:
+  policy: cancel-superseded-pr
+
+defaults:
+  compute:
+    intent: balanced
+    size: membl-x64
+
+env:
+  CI: "1"
+  GITLEAKS_VERSION: "8.28.0"
+
+jobs:
+  base-checks:
+    name: Base checks
+    permissions:
+      contents: read
+    timeout-minutes: 10
+    steps:
+      - uses: checkout
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Run CI checks (bash syntax, shellcheck, gitleaks)
+        run: |
+          set -euo pipefail
+          if ! command -v gitleaks >/dev/null 2>&1; then
+            case "$(uname -m)" in
+              x86_64) arch=x64 ;;
+              aarch64|arm64) arch=arm64 ;;
+              *) echo "Unsupported architecture: $(uname -m)" >&2; exit 1 ;;
+            esac
+            dest="${RUNNER_TEMP:-/tmp}/gitleaks"
+            mkdir -p "$dest"
+            artifact="gitleaks_${GITLEAKS_VERSION}_linux_${arch}.tar.gz"
+            checksums="gitleaks_${GITLEAKS_VERSION}_checksums.txt"
+            base="https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}"
+            curl --proto '=https' --tlsv1.2 --retry 3 -fsSLo "${dest}/${artifact}" "${base}/${artifact}"
+            curl --proto '=https' --tlsv1.2 --retry 3 -fsSLo "${dest}/${checksums}" "${base}/${checksums}"
+            grep -E "^[0-9a-f]{64}  ${artifact}$" "${dest}/${checksums}" | (cd "${dest}" && sha256sum -c -)
+            tar -xzf "${dest}/${artifact}" -C "${dest}" gitleaks
+            export PATH="${dest}:${PATH}"
+          fi
+          make ci
+
+  ci:
+    type: gate
+    needs: [base-checks]
